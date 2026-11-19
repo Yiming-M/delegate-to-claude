@@ -58,7 +58,13 @@ def effective_auth_method(cli: str, settings: list[str], env: dict[str, str], cw
         raise ValueError("Claude Code did not return an authentication status") from exc
     if not isinstance(status, dict) or not isinstance(status.get("authMethod"), str):
         raise ValueError("Claude Code did not report its authentication method")
-    return status["authMethod"] if result.returncode == 0 and status.get("loggedIn") else "none"
+    if result.returncode != 0 or not status.get("loggedIn"):
+        return "none"
+    # Current Claude Code reports a helper-only key as authMethod "none" plus apiKeySource
+    # "apiKeyHelper". With a stored claude.ai login it reports "claude.ai", which stays a mismatch.
+    if status["authMethod"] in {"none", "api_key_helper"} and status.get("apiKeySource") == "apiKeyHelper":
+        return "api_key_helper"
+    return status["authMethod"]
 
 
 def load_auth_config(path: Path) -> tuple[dict[str, AuthSource], list[str]]:

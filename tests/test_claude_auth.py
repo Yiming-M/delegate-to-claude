@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -164,3 +165,19 @@ class OrderedBillingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EffectiveAuthMethodTests(unittest.TestCase):
+    def status(self, **fields):
+        result = subprocess.CompletedProcess([], 0, json.dumps({"loggedIn": True, **fields}), "")
+        with patch.object(routes.subprocess, "run", return_value=result):
+            return routes.effective_auth_method("claude", [], {}, Path("."), 5)
+
+    def test_helper_only_key_is_reported_as_api_key_helper(self) -> None:
+        self.assertEqual(self.status(authMethod="none", apiKeySource="apiKeyHelper"), "api_key_helper")
+        self.assertEqual(self.status(authMethod="api_key_helper"), "api_key_helper")
+
+    def test_stored_subscription_login_still_wins_over_a_helper(self) -> None:
+        self.assertEqual(self.status(authMethod="claude.ai", apiKeySource="apiKeyHelper"), "claude.ai")
+        self.assertEqual(self.status(authMethod="none"), "none")
+

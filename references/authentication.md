@@ -39,7 +39,7 @@ python3 scripts/delegate_to_claude.py \
   --prompt 'Inspect the repository and list its test commands.'
 ```
 
-Omit `config_dir` to use the default Claude Code configuration. Set it to an absolute or home-relative path for a separate account. An API source can share a configuration directory with a subscription and selects its own API key for that call. Add `--auth-source NAME` to use a single configured source.
+Omit `config_dir` to use the default Claude Code configuration. Set it to an absolute or home-relative path for a separate account. Give API sources a configuration directory without a claude.ai login, such as `~/.claude-api`. When a directory also holds a subscription login, Claude Code reports the subscription as the active method, and the helper stops before the model request rather than risk billing the wrong account. Add `--auth-source NAME` to use a single configured source.
 
 Every call starts at the first selected source. An explicit quota or credit-balance error advances to the next source when the session is saved. The helper checks the effective authentication method before each model request and resumes from the native transcript, including when switching configuration directories. Each route should use accounts authorized to process the task's existing conversation and tool output. [Claude Code session management](https://code.claude.com/docs/en/sessions)
 
