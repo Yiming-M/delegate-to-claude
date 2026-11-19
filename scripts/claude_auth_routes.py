@@ -37,6 +37,7 @@ class AuthSource:
         ):
             env.pop(name, None)
         env["ANTHROPIC_BASE_URL"] = "https://api.anthropic.com"
+        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
         if self.config_dir is not None:
             env["CLAUDE_CONFIG_DIR"] = str(self.config_dir)
         helper = ""

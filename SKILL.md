@@ -20,6 +20,9 @@ model-selection menus, prompt-preparation approvals, or a plan-first workflow.
 - Use Claude Code on `PATH` by default. Pass `--cli` for a user-specified
   executable. Use `--auth-config` when the user configures named subscription
   and API sources.
+- Delegated Claude loads no MCP servers and sends no nonessential traffic, so
+  sandboxed hosts such as Codex do not block it. Pass `--mcp-config` for a
+  server the task needs.
 - Preserve any requested model and effort exactly. Omit unspecified arguments
   to use Claude's CLI/session defaults. Do not maintain a hard-coded model menu.
 

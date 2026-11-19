@@ -82,7 +82,7 @@ class OrderedBillingTests(unittest.TestCase):
         }}
         self.args = argparse.Namespace(timeout=10, cli="/fake/claude", model="opus", effort="high",
             resume=None, tools="Read,Edit", permission_mode="acceptEdits", allowed_tools=["Read"],
-            disallowed_tools=["Bash"], add_dir=[])
+            disallowed_tools=["Bash"], add_dir=[], mcp_config=[])
 
     @staticmethod
     def effective_method(cli, settings, env, cwd, timeout):

@@ -89,7 +89,8 @@ class DelegateToClaudeTests(unittest.TestCase):
                 record = os.environ.get("FAKE_CLAUDE_RECORD")
                 if record:
                     Path(record).write_text(
-                        json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read()}),
+                        json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read(),
+                                    "nonessential": os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")}),
                         encoding="utf-8",
                     )
                 else:
@@ -396,6 +397,17 @@ class DelegateToClaudeTests(unittest.TestCase):
             self.assertNotIn(flag, argv)
         self.assertIsNone(json.loads(transcript.read_text())["model_audit"]["fallback_detected"])
         self.assertIn("effective unknown", result.stderr)
+
+    def test_launch_is_sandbox_safe_and_passes_requested_mcp_config(self) -> None:
+        stream = json_lines(assistant_event("claude-opus-5", text="Done"),
+                            result_event("Done", model_usage={"claude-opus-5": {}}))
+        result, _, _, record = self.run_helper(stream, model=None, effort=None,
+                                               extra_args=["--mcp-config", "servers.json"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recorded = json.loads(record.read_text())
+        self.assertIn("--strict-mcp-config", recorded["argv"])
+        self.assertEqual(recorded["argv"][recorded["argv"].index("--mcp-config") + 1], "servers.json")
+        self.assertEqual(recorded["nonessential"], "1")
 
     def test_session_id_and_tool_events_are_retained(self) -> None:
         session = "1f84af4a-e50c-44ec-9801-62b431543e7b"

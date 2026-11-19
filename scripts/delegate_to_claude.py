@@ -53,12 +53,14 @@ def build_command(args: argparse.Namespace) -> list[str]:
         "--print", "--input-format", "text", "--output-format", "stream-json",
         "--verbose", "--permission-mode", args.permission_mode,
         "--permission-prompts", "none",
+        # Load only explicitly supplied MCP servers: sandboxed hosts block unlisted network hosts.
+        "--strict-mcp-config",
     ]
     for name in ("model", "effort", "resume", "tools"):
         value = getattr(args, name)
         if value is not None:
             command.extend(["--" + name, value])
-    for name in ("allowed_tools", "disallowed_tools", "add_dir"):
+    for name in ("allowed_tools", "disallowed_tools", "add_dir", "mcp_config"):
         for value in getattr(args, name):
             command.extend(["--" + name.replace("_", "-"), value])
     return command
@@ -265,6 +267,8 @@ def write_text(path_value: str | None, text: str) -> None:
 def run_claude(command: list[str], prompt: str, cwd: Path, timeout: int, *,
                env: dict[str, str] | None = None) -> tuple[int, str, str]:
     # A tool command may outlive the CLI. Terminate the process group on timeout.
+    # Telemetry goes to hosts a sandboxed caller such as Codex may block, which kills the CLI.
+    env = dict(os.environ if env is None else env, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, cwd=cwd,
                           start_new_session=True, env=env) as process:
@@ -404,6 +408,8 @@ def main() -> None:
     parser.add_argument("--allowed-tools", action="append", default=[], help="Preapproved tool rule; repeatable")
     parser.add_argument("--disallowed-tools", action="append", default=[], help="Denied tool rule; repeatable")
     parser.add_argument("--add-dir", action="append", default=[], help="Additional authorized directory; repeatable")
+    parser.add_argument("--mcp-config", action="append", default=[],
+                        help="MCP server configuration file or JSON to load; repeatable. No other MCP servers load")
     parser.add_argument("--out", help="Write successful response text")
     parser.add_argument("--transcript", help="Write session ID, audit, response and raw CLI stream")
     parser.add_argument("--timeout", type=int, default=1800)
