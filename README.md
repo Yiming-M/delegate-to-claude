@@ -54,7 +54,7 @@ For implementation, use `--permission-mode acceptEdits` and preapprove the speci
 
 The [example route file](examples/four-source.routes.json) tries `subscription1 → api1 → subscription2 → api2`. The order is configurable, including API-first sequences. Each subscription uses Claude Code's native login. Each API source references a locally stored key by profile name.
 
-Follow the [authentication setup](references/authentication.md) to log in to a second subscription, save two API keys, and copy the example to a local configuration file. Use it with `--auth-config "$HOME/.config/delegate-to-claude/routes.json"`, or give Codex the path when invoking the skill.
+Follow the [authentication setup](references/authentication.md) to log in to a second subscription, save two API keys, and copy the example to a local configuration file. The helper uses `$HOME/.config/delegate-to-claude/routes.json` automatically when it exists; pass `--auth-config` to choose another file.
 
 An explicit subscription limit or exhausted API credit balance can trigger a switch. The helper resumes the saved session with the same model and permission arguments. The transcript records which source was selected, Claude Code's reported authentication method, and any switch. Keep transcripts private since they contain task prompts and tool output.
 

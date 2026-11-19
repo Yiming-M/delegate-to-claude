@@ -1,6 +1,6 @@
 # Configure authentication and priority
 
-Without `--auth-config`, the helper inherits your native Claude Code authentication. Use a route file when you want to choose among subscriptions or API keys.
+Without `--auth-config`, the helper uses `~/.config/delegate-to-claude/routes.json` when that file exists, and otherwise inherits your native Claude Code authentication. Use a route file when you want to choose among subscriptions or API keys.
 
 ## Set up two subscription accounts
 

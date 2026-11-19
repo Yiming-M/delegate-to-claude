@@ -8,6 +8,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 
 SCRIPT = (
@@ -76,6 +77,11 @@ class DelegateToClaudeTests(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
         self.root = Path(self.tempdir.name)
+        # Isolate from a real ~/.config/delegate-to-claude/routes.json on the test machine.
+        (self.root / "home").mkdir()
+        home = mock.patch.dict(os.environ, {"HOME": str(self.root / "home")})
+        home.start()
+        self.addCleanup(home.stop)
         self.fake_claude = self.root / "claude"
         self.fake_claude.write_text(
             textwrap.dedent(
@@ -385,6 +391,20 @@ class DelegateToClaudeTests(unittest.TestCase):
         self.assertEqual(preview["command"][0], str(self.fake_claude.resolve()))
         self.assertIn("stream-json", preview["command"])
         self.assertNotIn("--fallback-model", preview["command"])
+
+    def test_dry_run_uses_default_route_file_when_present(self) -> None:
+        home = self.root / "home"
+        config = home / ".config/delegate-to-claude"
+        config.mkdir(parents=True)
+        (config / "routes.json").write_text(json.dumps({
+            "sources": {"main": {"type": "subscription"}}, "order": ["main"]}))
+        env = os.environ.copy()
+        env["PATH"] = str(self.root) + os.pathsep + env.get("PATH", "")
+        env["HOME"] = str(home)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--dry-run", "--prompt", "x",
+                                 "--cwd", str(self.root)], text=True, capture_output=True, env=env, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["auth"], ["main"])
 
     def test_unspecified_model_and_effort_leave_cli_defaults_and_tools_enabled(self) -> None:
         stream = json_lines(assistant_event("claude-opus-5", text="Done"),

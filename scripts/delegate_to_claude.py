@@ -20,6 +20,9 @@ from uuid import UUID
 
 from claude_auth_routes import AuthSource, effective_auth_method, load_auth_config, session_transcript
 
+# Used when --auth-config is omitted, so hosts need not know the route file's location.
+DEFAULT_AUTH_CONFIG = Path.home() / ".config/delegate-to-claude/routes.json"
+
 CONTINUE_AFTER_QUOTA = (
     "The previous attempt stopped because its usage allowance or API credit balance was exhausted. "
     "Continue the existing task using this session's instructions and tool history. "
@@ -398,7 +401,9 @@ def main() -> None:
     parser.add_argument("--cwd", default=".")
     parser.add_argument("--cli", help="Path to Claude Code (default: claude on PATH)")
     parser.add_argument("--model", help="Exact model or alias; omit to use CLI/session defaults")
-    parser.add_argument("--auth-config", type=Path, help="JSON authentication sources and priority order")
+    parser.add_argument("--auth-config", type=Path,
+                        help="JSON authentication sources and priority order "
+                             "(default: ~/.config/delegate-to-claude/routes.json when present)")
     parser.add_argument("--auth-source", help="Use one named source from --auth-config for this call")
     parser.add_argument("--effort", help="Exact effort; omit to use CLI/session defaults")
     parser.add_argument("--resume", help="Session UUID returned by an earlier call")
@@ -422,6 +427,8 @@ def main() -> None:
 
     sources = {}
     routes = []
+    if args.auth_config is None and DEFAULT_AUTH_CONFIG.is_file():
+        args.auth_config = DEFAULT_AUTH_CONFIG
     if args.auth_config:
         try:
             sources, order = load_auth_config(args.auth_config.expanduser())
