@@ -21,7 +21,7 @@ model-selection menus, prompt-preparation approvals, or a plan-first workflow.
   executable. Use `--auth-config` when the user configures named subscription
   and API sources.
 - Delegated Claude loads no MCP servers and sends no nonessential traffic, so
-  sandboxed hosts such as Codex do not block it. Pass `--mcp-config` for a
+  a sandboxed host does not block it. Pass `--mcp-config` for a
   server the task needs.
 - Preserve any requested model and effort exactly. Omit unspecified arguments
   to use Claude's CLI/session defaults. Do not maintain a hard-coded model menu.
@@ -46,7 +46,7 @@ fallback. API usage may consume paid balance.
 
 Leave tools enabled. Claude may inspect files, search, run commands, and edit
 within the task's authorization. It uses its own configured tools and MCP servers;
-Codex's tools are not automatically transferred to it.
+your tools are not automatically transferred to it.
 
 Choose native permissions for each call, including resumed calls:
 
@@ -122,7 +122,7 @@ mutations. Inspect partial changes before any continuation.
 A successful CLI exit does not prove task completion. Inspect the actual
 artifacts and run relevant checks before accepting implementation; verify
 consequential factual claims against their sources. Return the useful result,
-any remaining disagreement or blocker, and what Codex actually verified.
+any remaining disagreement or blocker, and what you actually verified.
 Include a compact audit of requested/served model, effort, fallback status,
 completion reason, and API errors. Mark unavailable fields as unknown, including
 the effective effort when the CLI does not expose it.
@@ -130,9 +130,11 @@ the effective effort when the CLI does not expose it.
 Claude also needs write access to its native session storage for continuation.
 A successful response can arrive even when a sandbox prevents session storage;
 do not claim resumability until persistence or a subsequent resume is verified.
-If sandbox restrictions block the call or session persistence, follow the host's
-escalation procedure without changing the requested model or effort. Inspect
-completed actions before retrying; never replay mutations merely to save a session.
-Diagnose sandbox access separately from login status. If authentication is
-unavailable, direct the user to the login command for the selected configuration
-in the authentication reference.
+If sandbox restrictions block the call or session persistence (Antigravity's
+default auto mode runs commands in a terminal sandbox that blocks both), run the
+helper outside that sandbox through the host's escalation procedure without
+changing the requested model or effort. Inspect completed actions before
+retrying; never replay mutations merely to save a session. Diagnose sandbox
+access separately from login status. If authentication is unavailable, direct
+the user to the login command for the selected configuration in the
+authentication reference.

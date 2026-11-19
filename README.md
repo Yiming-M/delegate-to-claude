@@ -1,12 +1,12 @@
 # Delegate to Claude
 
-A Codex skill for handing a task to Claude Code, reviewing the result, and sending feedback to the same Claude session. Give Claude a project directory, the actions it may take, and the checks it should run. Codex can then inspect the changes and verify the result.
+An agent skill for handing a task to Claude Code, reviewing the result, and sending feedback to the same Claude session. Any agent that loads skills and runs shell commands can use it, such as Codex or Antigravity. Give Claude a project directory, the actions it may take, and the checks it should run. The calling agent can then inspect the changes and verify the result.
 
 The skill calls the `claude` executable on your `PATH` and uses its existing login by default. You can also configure an ordered list of subscription accounts and API keys for quota fallback.
 
 ## Install
 
-You'll need Codex, Python 3.10 or later, and a current [Claude Code CLI](https://code.claude.com/docs/en/setup) on macOS or Linux. Use the current CLI for `--permission-prompts none` and for resuming sessions by transcript path. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
+You'll need an agent that loads skills, such as Codex or Antigravity, Python 3.10 or later, and a current [Claude Code CLI](https://code.claude.com/docs/en/setup) on macOS or Linux. Use the current CLI for `--permission-prompts none` and for resuming sessions by transcript path. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
 
 1. Sign in to Claude Code on the machine that will run the skill.
 
@@ -15,17 +15,20 @@ You'll need Codex, Python 3.10 or later, and a current [Claude Code CLI](https:/
    claude auth status
    ```
 
-2. From the root of this repository, copy the skill into your user skills directory. [Codex skill locations](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
+2. From the root of this repository, copy the skill into your agent's user skills directory.
 
    ```bash
+   # Codex
    skill_dir="$HOME/.agents/skills/delegate-to-claude"
+   # Antigravity
+   # skill_dir="$HOME/.gemini/config/skills/delegate-to-claude"
    mkdir -p "$skill_dir"
    cp -R SKILL.md agents scripts references examples "$skill_dir/"
    ```
 
-3. In Codex, invoke the skill with a request such as this one.
+3. Ask for Claude in plain words, with a request such as this one.
 
-   > Use $delegate-to-claude to inspect this project for missing input validation. Ask Claude to cite file paths and keep the review read-only.
+   > Ask Claude to inspect this project for missing input validation. It should cite file paths and keep the review read-only.
 
 ## Run from the terminal
 
