@@ -51,7 +51,7 @@ python3 scripts/delegate_to_claude.py \
   --transcript "$audit_dir/follow-up.trace.json"
 ```
 
-For implementation, use `--permission-mode acceptEdits` and preapprove the specific commands the task needs with `--allowed-tools`, for example `--allowed-tools 'Bash(pytest -q)'`. Use `--model` and `--effort` to pass an explicit choice to Claude Code, and `--cli` to select an executable outside `PATH`. `--dry-run` previews the command and route order without starting Claude.
+For implementation, use `--permission-mode acceptEdits` and preapprove the specific commands the task needs with `--allowed-tools`, for example `--allowed-tools 'Bash(pytest -q)'`. Changing `--permission-mode`, `--allowed-tools`, or `--effort` across `--resume` keeps the session's tool schema intact; keep `--tools`, `--disallowed-tools`, `--mcp-config`, and `--model` consistent within a session (or start a fresh session) to avoid prompt cache misses and dropped thinking blocks. The helper warns on `stderr` when it detects resumed-session drift, dropped thinking blocks, or cache-miss diagnostics. Use `--cli` to select an executable outside `PATH`. `--dry-run` previews the command and route order without starting Claude.
 
 ## Optional four-source priority
 

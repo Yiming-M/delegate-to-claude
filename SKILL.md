@@ -48,15 +48,28 @@ Leave tools enabled. Claude may inspect files, search, run commands, and edit
 within the task's authorization. It uses its own configured tools and MCP servers;
 your tools are not automatically transferred to it.
 
-Choose native permissions for each call, including resumed calls:
+Keep the toolset and MCP configuration fixed for a session. Omit `--tools`,
+`--disallowed-tools`, and `--mcp-config` by default so Claude keeps its native
+default built-in tools and loads no external MCP servers. Use native permissions
+and prompt instructions to control what each turn may do:
 
-- For analysis without project changes, use `--permission-mode plan` and restrict
-  tools further when the request requires it. A plan permission mode does not
-  impose an extra user approval step on the collaboration.
+- For analysis without project changes, use `--permission-mode plan`. A plan
+  permission mode does not impose an extra user approval step on the
+  collaboration.
 - For authorized file changes, use `--permission-mode acceptEdits` and preapprove
   necessary commands with specific `--allowed-tools` rules, such as the project's
   test command. Do not approve unrestricted shell execution merely to avoid a
   permission error.
+- For follow-up discussion, review, or debate rounds where Claude should not call
+  tools, constrain tool use in the prompt rather than passing `--tools ""` or
+  removing tools on `--resume`.
+- Changing `--permission-mode`, `--allowed-tools`, or `--effort` on `--resume`
+  keeps the wire tool schema intact. Changing `--tools`, `--disallowed-tools`,
+  `--mcp-config`, or `--model` on `--resume` invalidates prompt cache prefixes
+  and can cause Anthropic to drop prior thinking blocks. If a task genuinely
+  needs a narrower `--tools` list, `--disallowed-tools` deny rule, or
+  `--mcp-config`, pass the exact same flags on every `--resume` of that session;
+  start a fresh session when a hard tool, MCP, or model boundary must change.
 - `--tools` restricts built-in tool availability; `--allowed-tools` preapproves
   calls; `--disallowed-tools` denies calls, including MCP tools. An allow list alone
   does not remove other tools. Apply task restrictions to relevant MCP tools too.
@@ -69,11 +82,12 @@ Choose native permissions for each call, including resumed calls:
 
 Start a fresh session for an independent task. Capture the returned `session_id`
 and use `--resume SESSION_UUID` for subsequent feedback, questions, or revisions.
-Never use “continue the most recent session.” Keep the working directory and
-explicit model/effort choices consistent unless the task changes them. Each
-follow-up carries the new instruction and necessary evidence; Claude's native
-session holds the conversation. If resuming fails, report it rather than silently
-starting a replacement conversation.
+Never use “continue the most recent session.” Keep the working directory,
+`--model`, `--tools`, `--disallowed-tools`, and `--mcp-config` consistent across
+resumes of the same session; start a fresh session if the model or hard tool/MCP
+boundary needs to change. Each follow-up carries the new instruction and
+necessary evidence; Claude's native session holds the conversation. If resuming
+fails, report it rather than silently starting a replacement conversation.
 
 Compose collaboration from ordinary instructions:
 
@@ -124,8 +138,9 @@ artifacts and run relevant checks before accepting implementation; verify
 consequential factual claims against their sources. Return the useful result,
 any remaining disagreement or blocker, and what you actually verified.
 Include a compact audit of requested/served model, effort, fallback status,
-completion reason, and API errors. Mark unavailable fields as unknown, including
-the effective effort when the CLI does not expose it.
+completion reason, API errors, and any resumed-session drift, dropped thinking
+blocks, or prompt cache-miss warnings reported by the helper. Mark unavailable
+fields as unknown, including the effective effort when the CLI does not expose it.
 
 Claude also needs write access to its native session storage for continuation.
 A successful response can arrive even when a sandbox prevents session storage;

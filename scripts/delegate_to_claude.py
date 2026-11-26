@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import time
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ class ParsedClaudeOutput:
     errors: list[Any]
     rate_limit_info: dict[str, Any] | None
     api_key_source: str | None
+    thinking_dropped: dict[str, Any] = field(default_factory=lambda: {"count": 0, "reasons": {}})
+    cache_miss_reasons: list[dict[str, Any]] = field(default_factory=list)
 
 
 def build_command(args: argparse.Namespace) -> list[str]:
@@ -185,6 +188,47 @@ def parse_claude_stream(stdout: str) -> ParsedClaudeOutput:
     ):
         final_served_model = result_model
 
+    deduped_messages: list[dict[str, Any]] = []
+    messages_by_id: dict[str, dict[str, Any]] = {}
+    for message in assistant_messages:
+        msg_id = message.get("id")
+        if isinstance(msg_id, str) and msg_id:
+            slot = messages_by_id.get(msg_id)
+            if slot is None:
+                slot = {}
+                messages_by_id[msg_id] = slot
+                deduped_messages.append(slot)
+            if isinstance(message.get("input_transformations"), list):
+                slot["input_transformations"] = message["input_transformations"]
+            if isinstance(message.get("diagnostics"), dict):
+                slot["diagnostics"] = message["diagnostics"]
+        else:
+            deduped_messages.append(message)
+
+    dropped_count = 0
+    dropped_reasons: dict[str, int] = {}
+    cache_miss_reasons: list[dict[str, Any]] = []
+    for message in deduped_messages:
+        transformations = message.get("input_transformations")
+        if isinstance(transformations, list):
+            for entry in transformations:
+                if isinstance(entry, dict) and entry.get("type") == "thinking_dropped":
+                    dropped_count += 1
+                    reason = entry.get("reason")
+                    reason_key = reason if isinstance(reason, str) and reason else "unknown"
+                    dropped_reasons[reason_key] = dropped_reasons.get(reason_key, 0) + 1
+        diagnostics = message.get("diagnostics")
+        if isinstance(diagnostics, dict):
+            miss = diagnostics.get("cache_miss_reason")
+            if isinstance(miss, dict):
+                miss_entry: dict[str, Any] = {}
+                if isinstance(miss.get("type"), str) and miss["type"]:
+                    miss_entry["type"] = miss["type"]
+                if isinstance(miss.get("cache_missed_input_tokens"), int):
+                    miss_entry["cache_missed_input_tokens"] = miss["cache_missed_input_tokens"]
+                if miss_entry:
+                    cache_miss_reasons.append(miss_entry)
+
     return ParsedClaudeOutput(
         result_text=result_text,
         result_subtype=(
@@ -214,6 +258,8 @@ def parse_claude_stream(stdout: str) -> ParsedClaudeOutput:
         api_key_source=next((e["apiKeySource"] for e in events if e.get("type") == "system"
                              and e.get("subtype") == "init"
                              and isinstance(e.get("apiKeySource"), str)), None),
+        thinking_dropped={"count": dropped_count, "reasons": dropped_reasons},
+        cache_miss_reasons=cache_miss_reasons,
     )
 
 
@@ -253,7 +299,211 @@ def model_audit(requested_model: str | None, parsed: ParsedClaudeOutput) -> dict
         "stop_reason": parsed.stop_reason,
         "stop_details": parsed.stop_details,
         "model_usage": parsed.model_usage,
+        "thinking_dropped": parsed.thinking_dropped,
+        "cache_miss_reasons": parsed.cache_miss_reasons,
     }
+
+
+def _split_tool_rules(text: str) -> list[str]:
+    rules: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch == "(":
+            depth += 1
+            current.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            current.append(ch)
+        elif depth == 0 and (ch.isspace() or ch == ","):
+            if current:
+                rules.append("".join(current))
+                current = []
+        else:
+            current.append(ch)
+    if current:
+        rules.append("".join(current))
+    return rules
+
+
+def _whole_tool_deny_patterns(values: list[str]) -> list[str]:
+    patterns: list[str] = []
+    for raw in values:
+        for rule in _split_tool_rules(raw):
+            if "(" in rule:
+                if rule.endswith("(*)") and rule.index("(") == len(rule) - 3:
+                    patterns.append(rule[:-3])
+            elif rule:
+                patterns.append(rule)
+    return patterns
+
+
+def _mcp_config_servers(configs: list[str]) -> tuple[set[str], bool]:
+    servers: set[str] = set()
+    parsed_all = True
+    for raw in configs:
+        stripped = raw.strip()
+        try:
+            if stripped.startswith("{"):
+                doc = json.loads(stripped)
+            else:
+                doc = json.loads(Path(raw).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            parsed_all = False
+            continue
+        if not isinstance(doc, dict):
+            parsed_all = False
+            continue
+        mcp_servers = doc.get("mcpServers")
+        if isinstance(mcp_servers, dict):
+            for name in mcp_servers:
+                if isinstance(name, str) and name:
+                    servers.add(re.sub(r"[^a-zA-Z0-9_-]", "_", name))
+    return servers, parsed_all
+
+
+def _inspect_resumed_session(transcript_path: Path) -> dict[str, Any]:
+    has_shape = False
+    wire_tools: set[str] = set()
+    deferred_tools: set[str] = set()
+    last_model: str | None = None
+    try:
+        lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {"has_shape": False, "wire_tools": set(), "deferred_tools": set(), "last_model": None}
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            record = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        rec_type = record.get("type")
+        if rec_type == "system" and record.get("subtype") == "compact_boundary":
+            deferred_tools.clear()
+        elif rec_type == "api-request-shape":
+            shape = record.get("shape")
+            if isinstance(shape, dict) and isinstance(shape.get("tools"), list):
+                has_shape = True
+                wire_tools = {
+                    tool["name"]
+                    for tool in shape["tools"]
+                    if isinstance(tool, dict)
+                    and isinstance(tool.get("name"), str)
+                    and tool["name"] != "DeferredToolPlaceholder"
+                }
+        elif rec_type == "attachment":
+            attachment = record.get("attachment")
+            if isinstance(attachment, dict) and attachment.get("type") == "deferred_tools_delta":
+                for name in attachment.get("addedNames") or ():
+                    if isinstance(name, str):
+                        deferred_tools.add(name)
+                for name in attachment.get("readdedNames") or ():
+                    if isinstance(name, str):
+                        deferred_tools.add(name)
+                for name in attachment.get("removedNames") or ():
+                    if isinstance(name, str):
+                        deferred_tools.discard(name)
+        elif rec_type == "assistant" and not record.get("isSidechain") and not record.get("parent_tool_use_id"):
+            message = record.get("message")
+            if isinstance(message, dict):
+                model = message.get("model")
+                if isinstance(model, str) and model and model != "<synthetic>":
+                    last_model = model
+    return {
+        "has_shape": has_shape,
+        "wire_tools": wire_tools,
+        "deferred_tools": deferred_tools,
+        "last_model": last_model,
+    }
+
+
+def resume_drift_warnings(args: argparse.Namespace, sources: list[AuthSource]) -> list[str]:
+    if not args.resume:
+        return []
+    if sources:
+        transcript = session_transcript(args.resume, sources)
+    else:
+        config_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() if os.environ.get("CLAUDE_CONFIG_DIR") else None
+        transcript = session_transcript(args.resume, [AuthSource("native", config_dir)])
+    if transcript is None:
+        return []
+    state = _inspect_resumed_session(transcript)
+    warnings: list[str] = []
+    last_model = state["last_model"]
+    if args.model and last_model and not requested_model_matches(args.model, last_model):
+        warnings.append(f"--model {args.model!r} differs from resumed session model {last_model!r}")
+    if not state["has_shape"]:
+        return warnings
+
+    wire_tools: set[str] = state["wire_tools"]
+    deferred_tools: set[str] = state["deferred_tools"]
+    wire_mcp = {name for name in wire_tools if name.startswith("mcp__")}
+    wire_builtin = wire_tools - wire_mcp
+    deferred_mcp = {name for name in deferred_tools if name.startswith("mcp__")}
+    deferred_builtin = deferred_tools - deferred_mcp
+    session_builtin = wire_builtin | deferred_builtin
+    session_mcp = wire_mcp | deferred_mcp
+
+    deny_patterns = _whole_tool_deny_patterns(args.disallowed_tools)
+    removed_by_deny = sorted({
+        name for name in wire_tools
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in deny_patterns)
+    })
+    if removed_by_deny:
+        warnings.append(
+            f"--disallowed-tools removes tool(s) active in resumed session: {', '.join(removed_by_deny)}"
+        )
+
+    if args.tools is None or args.tools.strip().lower() == "default":
+        if not wire_tools and not deferred_tools:
+            warnings.append("default tools enabled on --resume, but resumed session had no tools")
+    elif args.tools.strip() == "":
+        if session_builtin:
+            warnings.append(
+                f'--tools "" removes built-in tool(s) active in resumed session ({len(session_builtin)} tool(s))'
+            )
+    else:
+        requested = set(_split_tool_rules(args.tools))
+        effective_requested = {
+            name for name in requested
+            if not any(fnmatch.fnmatchcase(name, pattern) for pattern in deny_patterns)
+        }
+        missing = sorted(wire_builtin - effective_requested)
+        added = sorted(effective_requested - session_builtin)
+        if missing or added:
+            parts: list[str] = []
+            if missing:
+                parts.append(f"removes {', '.join(missing)}")
+            if added:
+                parts.append(f"adds {', '.join(added)}")
+            warnings.append(f"--tools changes resumed session built-in tools ({'; '.join(parts)})")
+
+    session_mcp_servers = {
+        parts[1] for name in session_mcp
+        for parts in (name.split("__", 2),) if len(parts) >= 3
+    }
+    if not args.mcp_config:
+        if session_mcp:
+            label = ", ".join(sorted(session_mcp_servers)) or f"{len(session_mcp)} tool(s)"
+            warnings.append(
+                f"no --mcp-config passed on --resume (with --strict-mcp-config), removing MCP server(s): {label}"
+            )
+    else:
+        requested_servers, parsed_all = _mcp_config_servers(args.mcp_config)
+        if not session_mcp:
+            if requested_servers or not parsed_all:
+                warnings.append("--mcp-config passed on --resume, but resumed session had no MCP tools")
+        elif parsed_all and requested_servers != session_mcp_servers:
+            warnings.append(
+                "--mcp-config servers "
+                f"({', '.join(sorted(requested_servers)) or 'none'}) differ from resumed session "
+                f"({', '.join(sorted(session_mcp_servers)) or 'none'})"
+            )
+    return warnings
 
 
 def write_text(path_value: str | None, text: str) -> None:
@@ -468,6 +718,15 @@ def main() -> None:
     if not os.access(command[0], os.X_OK):
         parser.error(f"Claude Code executable is missing or not executable: {command[0]}")
 
+    drift_warnings = resume_drift_warnings(args, list(sources.values()))
+    for warning in drift_warnings:
+        print(
+            f"warning: resumed session drift detected: {warning}. "
+            "Keep --tools, --disallowed-tools, --mcp-config, and --model consistent on --resume "
+            "or start a fresh session.",
+            file=sys.stderr,
+        )
+
     if routes:
         returncode, stdout, stderr, auth_audit = run_ordered_auth(args, routes, list(sources.values()), prompt, cwd)
     else:
@@ -524,6 +783,7 @@ def main() -> None:
         "claude_returncode": returncode, "stdout": parsed.result_text if parsed else None,
         "stderr": stderr, "parse_error": parse_error, "model_audit": audit,
         "auth_audit": auth_audit,
+        "resume_warnings": drift_warnings,
         "result_subtype": parsed.result_subtype if parsed else None,
         "permission_denials": parsed.permission_denials if parsed else [],
         "errors": parsed.errors if parsed else [], "raw_stdout": stdout,
@@ -545,6 +805,26 @@ def main() -> None:
     )
     if fallback:
         print("warning: Claude model fallback detected; see audit for the served model and path.", file=sys.stderr)
+    if parsed and parsed.thinking_dropped["count"]:
+        reasons = ", ".join(
+            f"{name}={count}" for name, count in sorted(parsed.thinking_dropped["reasons"].items())
+        )
+        print(
+            f"warning: Claude dropped {parsed.thinking_dropped['count']} thinking block(s) ({reasons}); "
+            "keep --tools, --disallowed-tools, --mcp-config, and --model consistent on --resume.",
+            file=sys.stderr,
+        )
+    if parsed and parsed.cache_miss_reasons:
+        misses = ", ".join(
+            f"{entry.get('type') or 'unknown'}"
+            + (
+                f" ({entry['cache_missed_input_tokens']} tokens)"
+                if isinstance(entry.get("cache_missed_input_tokens"), int)
+                else ""
+            )
+            for entry in parsed.cache_miss_reasons
+        )
+        print(f"warning: Claude prompt cache miss detected: {misses}.", file=sys.stderr)
     if exit_code:
         if parse_error:
             print(f"error: unable to parse Claude stream-json output: {parse_error}", file=sys.stderr)

@@ -526,6 +526,161 @@ class DelegateToClaudeTests(unittest.TestCase):
         self.assertEqual(report["raw_stdout"], stream)
         self.assertIn("timed out", result.stderr)
 
+    def write_native_session(
+        self,
+        session_id: str,
+        *,
+        wire_tools: list[str],
+        model: str = "claude-sonnet-5-5",
+        deferred_added: list[str] | None = None,
+    ) -> Path:
+        session_file = self.root / "home/.claude/projects/test-proj" / f"{session_id}.jsonl"
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        records: list[dict[str, object]] = []
+        if deferred_added:
+            records.append({
+                "type": "attachment",
+                "attachment": {"type": "deferred_tools_delta", "addedNames": deferred_added},
+            })
+        records.append({
+            "type": "api-request-shape",
+            "sessionId": session_id,
+            "shapeHash": "abc123",
+            "shape": {"system": [], "tools": [{"name": name} for name in wire_tools]},
+        })
+        records.append({
+            "type": "assistant",
+            "isSidechain": False,
+            "message": {"id": "msg_prev", "model": model, "content": [{"type": "text", "text": "ok"}]},
+        })
+        session_file.write_text(json_lines(*records), encoding="utf-8")
+        return session_file
+
+    def test_audit_surfaces_thinking_dropped_and_cache_miss_deduplicated(self) -> None:
+        first_chunk = assistant_event("claude-fable-5-1")
+        first_chunk["message"]["id"] = "msg_dup"
+        first_chunk["message"]["content"] = [{"type": "thinking", "thinking": ""}]
+        first_chunk["message"]["input_transformations"] = [
+            {"type": "thinking_dropped", "path": "messages.2.content.0", "reason": "prefix_binding_mismatch"},
+            {"type": "thinking_dropped", "path": "messages.6.content.0", "reason": "prefix_binding_mismatch"},
+        ]
+        first_chunk["message"]["diagnostics"] = {
+            "cache_miss_reason": {"type": "tools_changed", "cache_missed_input_tokens": 139098},
+        }
+        second_chunk = assistant_event("claude-fable-5-1", text="Answer")
+        second_chunk["message"]["id"] = "msg_dup"
+        second_chunk["message"]["input_transformations"] = first_chunk["message"]["input_transformations"]
+        second_chunk["message"]["diagnostics"] = first_chunk["message"]["diagnostics"]
+        stream = json_lines(first_chunk, second_chunk, result_event("Answer", model_usage={}))
+
+        result, transcript, _, _ = self.run_helper(stream)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        audit = json.loads(transcript.read_text())["model_audit"]
+        self.assertEqual(
+            audit["thinking_dropped"],
+            {"count": 2, "reasons": {"prefix_binding_mismatch": 2}},
+        )
+        self.assertEqual(
+            audit["cache_miss_reasons"],
+            [{"type": "tools_changed", "cache_missed_input_tokens": 139098}],
+        )
+        self.assertIn("dropped 2 thinking block(s) (prefix_binding_mismatch=2)", result.stderr)
+        self.assertIn("prompt cache miss detected: tools_changed (139098 tokens)", result.stderr)
+
+    def test_resume_warns_on_tools_disallowed_mcp_and_model_drift_without_blocking(self) -> None:
+        session = "1f84af4a-e50c-44ec-9801-62b431543e7b"
+        self.write_native_session(
+            session,
+            wire_tools=["Bash", "Glob", "Grep", "Read", "DeferredToolPlaceholder"],
+            model="claude-sonnet-5-5",
+            deferred_added=["WebFetch"],
+        )
+        mcp_file = self.root / "mcp.json"
+        mcp_file.write_text(json.dumps({"mcpServers": {"github": {"command": "gh-mcp"}}}), encoding="utf-8")
+        stream = json_lines(
+            assistant_event("claude-opus-5-5", text="Resumed"),
+            result_event("Resumed", model_usage={}),
+        )
+
+        # Case 1: --tools "", --disallowed-tools, --mcp-config added, and --model changed.
+        result, transcript, _, _ = self.run_helper(
+            stream,
+            model="opus",
+            extra_args=[
+                "--resume", session,
+                "--tools", "",
+                "--disallowed-tools", "Bash",
+                "--mcp-config", str(mcp_file),
+            ],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        warnings = json.loads(transcript.read_text())["resume_warnings"]
+        self.assertTrue(any("--model 'opus' differs" in item for item in warnings), warnings)
+        self.assertTrue(any("--disallowed-tools removes tool(s)" in item and "Bash" in item for item in warnings), warnings)
+        self.assertTrue(any('--tools "" removes built-in tool(s)' in item for item in warnings), warnings)
+        self.assertTrue(any("--mcp-config passed on --resume" in item for item in warnings), warnings)
+        self.assertIn("resumed session drift detected", result.stderr)
+
+        # Case 2: --tools alters subset; missing --mcp-config when resumed session had MCP tools.
+        mcp_session = "2f84af4a-e50c-44ec-9801-62b431543e7b"
+        self.write_native_session(
+            mcp_session,
+            wire_tools=["Bash", "Read", "mcp__github__list_issues"],
+            model="claude-sonnet-5-5",
+        )
+        result2, transcript2, _, _ = self.run_helper(
+            json_lines(assistant_event("claude-sonnet-5-5", text="Ok"), result_event("Ok", model_usage={})),
+            model="sonnet",
+            extra_args=["--resume", mcp_session, "--tools", "Read,Edit"],
+        )
+        self.assertEqual(result2.returncode, 0, result2.stderr)
+        warnings2 = json.loads(transcript2.read_text())["resume_warnings"]
+        self.assertTrue(any("removes Bash" in item and "adds Edit" in item for item in warnings2), warnings2)
+        self.assertTrue(any("no --mcp-config passed on --resume" in item and "github" in item for item in warnings2), warnings2)
+
+        # Case 3: default tools enabled when resumed session had no tools (--tools "").
+        empty_session = "4f84af4a-e50c-44ec-9801-62b431543e7b"
+        self.write_native_session(empty_session, wire_tools=[], model="claude-sonnet-5-5")
+        result3, transcript3, _, _ = self.run_helper(
+            json_lines(assistant_event("claude-sonnet-5-5", text="Ok"), result_event("Ok", model_usage={})),
+            model="sonnet",
+            extra_args=["--resume", empty_session],
+        )
+        self.assertEqual(result3.returncode, 0, result3.stderr)
+        warnings3 = json.loads(transcript3.read_text())["resume_warnings"]
+        self.assertTrue(any("resumed session had no tools" in item for item in warnings3), warnings3)
+
+    def test_resume_allows_permission_mode_allowed_tools_and_effort_without_warning(self) -> None:
+        session = "3f84af4a-e50c-44ec-9801-62b431543e7b"
+        self.write_native_session(
+            session,
+            wire_tools=["Bash", "Glob", "Grep", "Read", "DeferredToolPlaceholder", "mcp__github__list_issues"],
+            model="claude-sonnet-5-5",
+            deferred_added=["WebFetch"],
+        )
+        mcp_file = self.root / "mcp.json"
+        mcp_file.write_text(json.dumps({"mcpServers": {"github": {"command": "gh-mcp"}}}), encoding="utf-8")
+        stream = json_lines(
+            assistant_event("claude-sonnet-5-5", text="Clean resume"),
+            result_event("Clean resume", model_usage={}),
+        )
+        result, transcript, _, _ = self.run_helper(
+            stream,
+            model="sonnet",
+            effort="high",
+            extra_args=[
+                "--resume", session,
+                "--permission-mode", "acceptEdits",
+                "--allowed-tools", "Bash(python3 -m unittest *)",
+                "--disallowed-tools", "Bash(rm -rf *)",
+                "--tools", "Read,Bash,Glob,Grep,WebFetch",
+                "--mcp-config", str(mcp_file),
+            ],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(transcript.read_text())["resume_warnings"], [])
+        self.assertNotIn("resumed session drift detected", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
